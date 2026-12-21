@@ -246,7 +246,7 @@ header { flex: none; display: flex; align-items: center; height: 48px; padding: 
    away from the finger. */
 .key[data-k="back"] { touch-action: none; }
 #hold-menu {
-  position: fixed; z-index: 5; display: flex; align-items: center; gap: 12px; width: 208px; height: 64px; padding: 0 18px;
+  position: fixed; z-index: 20; display: flex; align-items: center; gap: 12px; width: 208px; height: 64px; padding: 0 18px;
   border-radius: 12px; background: var(--paper); color: var(--danger); border: 1px solid var(--danger);
   box-shadow: 0 6px 20px var(--scrim); font-size: 18px; font-weight: 600; white-space: nowrap;
   pointer-events: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
@@ -326,6 +326,14 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
 #toast.act { display: flex; align-items: center; gap: 6px; padding: 0 4px 0 16px; }
 #toast.act.on { pointer-events: auto; }
 #toast button { min-width: 44px; min-height: 44px; padding: 0 12px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
+/* Diagnostics: the newest log lines over the top of the note, so a screenshot shows them. */
+#diag {
+  position: fixed; z-index: 9; top: calc(env(safe-area-inset-top) + 49px); left: 0; right: 0; height: 176px; margin: 0; padding: 4px 6px;
+  overflow: hidden; contain: strict; pointer-events: none; -webkit-user-select: none; user-select: none;
+  background: rgba(0, 0, 0, .74); color: #d7f5dc; font: 10.5px/14px ui-monospace, Menlo, Consolas, monospace; white-space: pre;
+}
+#diag[hidden], #diag-text[hidden] { display: none; }
+#diag-text { display: block; width: calc(100% - 36px); height: 160px; margin: 12px 18px; font: 16px/1.3 ui-monospace, Menlo, Consolas, monospace; }
 #fail { display: none; padding: 32px 24px; max-width: 32em; margin: 0 auto; }
 .failed #app { display: none; }
 .failed #fail { display: block; }
@@ -368,7 +376,6 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
     <div id="keypad"></div>
     <div id="accessory" hidden></div>
     <div id="closed" hidden></div>
-    <div id="hold-menu" aria-hidden="true" hidden><svg width="24" height="24" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7M10.5 10.5v5.5M13.5 10.5v5.5"/></svg><span>Clear note</span></div>
   </div>
   <input id="hop" type="text" inputmode="none" tabindex="-1" aria-hidden="true" autocomplete="off">
 </div>
@@ -413,11 +420,16 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
           <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
         </div></div>
       <label class="set"><span>Syntax colours<small>Turn off if the cursor and the text don&#x2019;t line up</small></span><input type="checkbox" class="switch" id="set-syntax"></label>
+      <label class="set"><span>Diagnostics<small>Shows what keys and screen are doing, to track down a problem. Note text is never recorded.</small></span><input type="checkbox" class="switch" id="set-diag"></label>
+      <button class="action" id="btn-diag">Copy diagnostics</button>
+      <textarea id="diag-text" readonly hidden aria-label="Diagnostics"></textarea>
       <p id="about"></p>
     </div>
   </div>
 </dialog>
 
+<div id="hold-menu" aria-hidden="true" hidden><svg width="24" height="24" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7M10.5 10.5v5.5M13.5 10.5v5.5"/></svg><span>Clear note</span></div>
+<pre id="diag" aria-hidden="true" hidden></pre>
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="fail"><strong>The calculation engine failed to load.</strong><p>Your notes are still saved on this device. Check your connection, then close and reopen Sumpad.</p></div>
 
@@ -425,7 +437,7 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
 <script id="ui">
 (function () {
 'use strict';
-const APP_VERSION = '2026-12-22.3';   // bump on every deploy; shown at the bottom of Options
+const APP_VERSION = '2026-12-22.4';   // bump on every deploy; shown at the bottom of Options
 const E = globalThis.CalcEngine;
 if (!E) { document.documentElement.classList.add('failed'); return; }
 
@@ -436,6 +448,25 @@ const app = $('app'), scroller = $('scroller'), overlay = $('overlay'), ta = $('
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const hasMouse = !isIOS && matchMedia('(hover: hover) and (pointer: fine)').matches;
+
+/* ---------- Diagnostics ---------- */
+/* What the browser really does during a press, for problems that only show on a phone. Always
+   kept (it costs next to nothing), shown when switched on in Options. Never log note text. */
+const LOG_MAX = 300;
+const logLines = [], diagEl = $('diag');
+let logTime = 0, logFrame = 0;
+function log(tag, detail = '') {
+  const now = performance.now();
+  logLines.push('+' + Math.round(now - logTime) + ' ' + tag + (detail === '' ? '' : ' ' + detail));
+  logTime = now;
+  if (logLines.length > LOG_MAX) logLines.shift();
+  if (!diagEl.hidden && !logFrame) logFrame = requestAnimationFrame(paintLog);
+}
+function paintLog() { logFrame = 0; diagEl.textContent = logLines.slice(-12).join('\n'); }
+const r1 = (v) => Math.round(v * 10) / 10;
+const boxText = (b) => `[${r1(b.left)},${r1(b.top)} ${r1(b.right)},${r1(b.bottom)}]`;
+const focusName = () => { const a = document.activeElement; return a ? a.id || a.tagName : 'none'; };
+const viewText = () => { const v = window.visualViewport; return v ? `${r1(v.width)}x${r1(v.height)} off=${r1(v.offsetTop)} page=${r1(v.pageTop)} scale=${v.scale}` : 'none'; };
 
 /* ---------- Toast ---------- */
 const toastEl = $('toast');
@@ -494,6 +525,7 @@ function cleanSettings(s) {
     dock: pick(s.dock, DOCKS, hasMouse ? 'closed' : 'keypad'),
     hintDismissed: s.hintDismissed === true,
     offlineReadyShown: s.offlineReadyShown === true,
+    diagnostics: s.diagnostics === true,
   };
 }
 function cleanNote(n) {
@@ -707,6 +739,7 @@ function editPoint() {
 }
 /* Empty the active note, as one undo step that leads back to `from`. */
 function clearNote(from) {
+  log('clearNote', 'len=' + from.text.length + ' same=' + (from.note === note));
   if (from.note !== note || !from.text) return;
   const h = history();
   h.list = from.list;
@@ -743,9 +776,19 @@ function setSelection(start, end) {
   // WebKit may focus the textarea for this, and open the keyboard. ensureFocus applies it later.
   if (document.activeElement === ta) ta.setSelectionRange(sel.start, sel.end);
 }
+let dockPointer = '';        // what pressed the last key or result: 'touch', 'mouse' or 'pen'
+let noFocusUntil = 0;       // while the system keyboard slides away, focusing could call it back
+/* On a touch screen the keypad works on the stored selection and leaves the note unfocused:
+   iOS scrolls a focused field into view on every change, which makes the screen twitch. With a
+   mouse the focus stays, so that a hardware keyboard keeps working. */
+const quietKeypad = () => state.settings.dock === 'keypad' && !hasMouse && dockPointer !== 'mouse';
 function ensureFocus() {
   flushEdit();
-  if (document.activeElement === ta) { readSelection(); return; }
+  const active = document.activeElement === ta;
+  if (active) readSelection();
+  if (quietKeypad()) { if (active) ta.blur(); return; }
+  if (active) return;
+  if (performance.now() < noFocusUntil) return;   // everything also works on the stored selection
   const keep = sel;
   ta.focus({ preventScroll: true });
   setSelection(keep.start, keep.end);
@@ -893,8 +936,9 @@ function caretRect() {
 const caretEl = $('caret');
 function placeCaret() {
   // The keypad types into the note even without focus, so there the caret always shows.
-  const own = state.settings.syntax && sel.start === sel.end &&
-    (state.settings.dock === 'keypad' || document.activeElement === ta);
+  // With syntax colours off the native caret does the job, as long as there is one.
+  const keypad = state.settings.dock === 'keypad', focused = document.activeElement === ta;
+  const own = sel.start === sel.end && (state.settings.syntax ? keypad || focused : keypad && !focused);
   const c = own && caretRect();
   root.classList.toggle('own-caret', !!c);
   caretEl.hidden = !c;
@@ -905,14 +949,30 @@ function placeCaret() {
 }
 /* Layout is the expensive part of a keystroke in a long note, so everything that has to
    measure waits for the frame and happens once. */
+let roomFor = 0;             // the overlay's min-height, 0 when it has none
+function fitOverlay() {
+  // A real difference is a whole line. A few px is only how a browser counts padding.
+  let need = roomFor;
+  if (ta.scrollHeight - ta.clientHeight > LINE / 2) need = ta.scrollHeight;
+  else if (roomFor) {        // still needed? Ask the textarea, without moving anything on screen
+    ta.style.height = '0';
+    const own = ta.scrollHeight;
+    ta.style.height = '';
+    const natural = rows[rows.length - 1].el.getBoundingClientRect().bottom - overlay.getBoundingClientRect().top + 96;
+    need = own - natural > LINE / 2 ? own : 0;
+  }
+  if (need === roomFor) return;
+  log('minHeight', roomFor + '->' + need + ' ta=' + ta.scrollHeight + '/' + ta.clientHeight);
+  roomFor = need;
+  overlay.style.minHeight = need ? need + 'px' : '';
+}
 let frame = 0, frameReveal = false;
 function afterLayout(reveal) {
   frameReveal = frameReveal || reveal;
   if (!frame) frame = requestAnimationFrame(() => {
     frame = 0;
     // If the textarea wraps to more lines than the overlay, make room instead of clipping.
-    if (overlay.style.minHeight) overlay.style.minHeight = '';
-    if (ta.scrollHeight > ta.clientHeight + 1) overlay.style.minHeight = ta.scrollHeight + 'px';
+    fitOverlay();
     placeCaret();
     if (frameReveal) scrollToCaret();
     frameReveal = false;
@@ -923,8 +983,13 @@ function scrollToCaret() {
   const c = caretRect();
   if (!c) return;
   const v = scroller.getBoundingClientRect(), pad = 10;
-  if (c.bottom > v.bottom - pad) scroller.scrollTop += c.bottom - v.bottom + pad;
-  else if (c.top < v.top + pad) scroller.scrollTop += c.top - v.top - pad;
+  const old = scroller.scrollTop;
+  // Only when the line is really cut off: a line that just fits must not make the note move.
+  if (c.bottom > v.bottom + 1) scroller.scrollTop += c.bottom - v.bottom + pad;
+  else if (c.top < v.top - 1) scroller.scrollTop += c.top - v.top - pad;
+  if (scroller.scrollTop !== old) {
+    log('reveal', `${r1(old)}->${r1(scroller.scrollTop)} caret=${r1(c.top)}-${r1(c.bottom)} view=${r1(v.top)}-${r1(v.bottom)}`);
+  }
 }
 
 /* ---------- Editing ---------- */
@@ -945,8 +1010,8 @@ function flushEdit() {
   commit('type', beforeSel);
 }
 /* Everything that changes the textarea ends up here. */
-function commit(kind, before) {
-  readSelection();
+function commit(kind, before, selectionKnown) {
+  if (!selectionKnown) readSelection();
   const typed = ta.value;
   const text = E.adjustReferences(note.text, typed, sel.start);
   if (text !== typed) {
@@ -965,9 +1030,10 @@ function commit(kind, before) {
 }
 function replaceRange(start, end, str, kind) {
   const before = sel;
-  ta.setRangeText(str, start, end, 'end');
+  if (document.activeElement === ta) ta.setRangeText(str, start, end, 'end');
+  else ta.value = ta.value.slice(0, start) + str + ta.value.slice(end);   // leaves focus and scrolling alone
   setSelection(start + str.length);
-  commit(kind, before);
+  commit(kind, before, true);         // the textarea may be unfocused: don't ask it
 }
 let tappedRefEnd = -1;   // caret offset right after a reference that was inserted by tapping
 function typeKey(str) {
@@ -1047,6 +1113,7 @@ function pulse(el) {
 
 let beforeSel = sel, composing = false;
 ta.addEventListener('beforeinput', (e) => {
+  log('beforeinput', e.inputType);
   restoreField();
   if (e.inputType === 'historyUndo') { e.preventDefault(); undo(); return; }
   if (e.inputType === 'historyRedo') { e.preventDefault(); redo(); return; }
@@ -1065,6 +1132,7 @@ ta.addEventListener('compositionstart', () => {
 });
 ta.addEventListener('compositionend', () => { composing = false; commit('type', beforeSel); });
 ta.addEventListener('input', (e) => {
+  log('input', e.inputType + (e.isComposing ? ' composing' : ''));
   tappedRefEnd = -1;
   // Rewriting the value mid-composition would break the input method: show it, commit later.
   composing = e.isComposing;
@@ -1072,10 +1140,12 @@ ta.addEventListener('input', (e) => {
   const t = e.inputType || '';
   commit(t === 'insertText' ? 'type' : t.startsWith('deleteContent') ? 'delete' : 'other', beforeSel);
 });
-ta.addEventListener('scroll', () => { ta.scrollTop = 0; });
+ta.addEventListener('scroll', () => { if (ta.scrollTop) { log('ta scroll', r1(ta.scrollTop)); ta.scrollTop = 0; } });
+scroller.addEventListener('scroll', () => log('scroller', r1(scroller.scrollTop)), { passive: true });
 document.addEventListener('selectionchange', () => {
   if (document.activeElement !== ta || restoreField()) return;
   if (ta.selectionStart === sel.start && ta.selectionEnd === sel.end) return;
+  log('selection', ta.selectionStart + '-' + ta.selectionEnd);
   readSelection();
   if (ta.value === shown) paintCaretLine();
 });
@@ -1096,8 +1166,8 @@ function copyByCommand(str) {
   document.removeEventListener('copy', put);
   return ok;
 }
-function copyText(str, message) {
-  const done = (ok) => toast(ok ? message : 'Copying isn\u2019t allowed here');
+function copyText(str, message, failed) {
+  const done = (ok) => { if (!ok && failed) failed(); else toast(ok ? message : 'Copying isn\u2019t allowed here'); };
   let writing = null;
   try { writing = navigator.clipboard.writeText(str); } catch (e) {}
   if (writing) writing.then(() => done(true), () => done(copyByCommand(str)));
@@ -1127,6 +1197,7 @@ function endPress() {
 const resultAt = (e) => e.target.closest('.r');
 overlay.addEventListener('pointerdown', (e) => {
   const el = resultAt(e);
+  if (el) dockPointer = e.pointerType;
   endPress();
   copyOnTouchEnd = -1;
   if (!el || e.button) return;
@@ -1228,89 +1299,179 @@ function showLayer(name) {
 }
 $('closed').innerHTML = buildKeys(['show']);
 
-/* Holding backspace long enough drops a menu from the key; the same touch slides onto it.
+/* A pressed key: { el, name, id (pointer), type, touch, pointerGone, touchGone, x, y, drift, timer }.
+   On iOS the pointer events of a touch can be cancelled while the finger is still down, so a touch
+   is followed through its touch events as well. A pointerup or touchend means the finger is up;
+   a cancel only counts when the other stream has ended too. */
+const downKeys = new Map();   // pointerId -> pressed key
+const keyName = (el) => (/^\d$/.test(el.dataset.k) ? 'digit' : el.dataset.k);   // digits are note text
+
+/* Holding backspace long enough drops a menu from the key; the same finger slides onto it.
    Touches stay captured by the key, so the menu is hit-tested by position. */
 const HOLD_MENU_MS = 1000;
 const MENU_SLOP = 12;        // px around the menu that still count as on it
+const KEY_SLOP = 10;         // px outside the key where a finger still counts as on it
+const AWAY = 24;             // px outside the key where the menu is no longer coming
 const menuEl = $('hold-menu');
-let holding = null;          // the pressed backspace: { d, id, from, timer, open }
-const inside = (box, e, slop) => e.clientX >= box.left - slop && e.clientX <= box.right + slop &&
-  e.clientY >= box.top - slop && e.clientY <= box.bottom + slop;
-const onMenu = (e) => holding.open && !inside(holding.d.el.getBoundingClientRect(), e, 0) &&
-  inside(menuEl.getBoundingClientRect(), e, MENU_SLOP);
-function startHold(d, id) {
-  const hold = holding = { d, id, from: editPoint(), open: false, timer: 0 };
-  try { d.el.setPointerCapture(id); } catch (e) {}
+let holding = null;          // the pressed backspace: { d, from, timer, open, x, y }
+const outside = (box, p) => Math.max(box.left - p.x, p.x - box.right, box.top - p.y, p.y - box.bottom);
+/* Has to be a deliberate slide: the menu may open right under a finger that drifted. */
+const onMenu = () => !!holding && holding.open && Math.hypot(holding.d.x - holding.x, holding.d.y - holding.y) > 8 &&
+  outside(holding.d.el.getBoundingClientRect(), holding.d) > KEY_SLOP &&
+  outside(menuEl.getBoundingClientRect(), holding.d) <= MENU_SLOP;
+function startHold(d) {
+  const hold = holding = { d, from: editPoint(), open: false, timer: 0, x: 0, y: 0 };
+  try { d.el.setPointerCapture(d.id); } catch (e) { log('capture failed', e.name); }
   hold.timer = setTimeout(() => {
+    log('hold timer', 'len=' + hold.from.text.length);
     if (!hold.from.text) return;                 // it was empty already: nothing to clear
-    const key = d.el.getBoundingClientRect(), floor = $('keypad').getBoundingClientRect().bottom;
+    const key = d.el.getBoundingClientRect(), vv = window.visualViewport;
+    const floor = Math.min($('keypad').getBoundingClientRect().bottom, vv ? vv.offsetTop + vv.height : innerHeight);
     menuEl.classList.remove('armed');
     menuEl.hidden = false;
     menuEl.style.left = Math.max(8, key.right - menuEl.offsetWidth) + 'px';
     menuEl.style.top = Math.min(key.bottom + 6, floor - menuEl.offsetHeight) + 'px';
     hold.open = true;
+    hold.x = d.x;
+    hold.y = d.y;
+    log('menu open', boxText(menuEl.getBoundingClientRect()));
   }, HOLD_MENU_MS);
 }
-function moveHold(e) {
-  if (!holding || e.pointerId !== holding.id) return;
-  if (!inside(holding.d.el.getBoundingClientRect(), e, 0)) {
-    clearTimeout(holding.d.timer);               // off the key: no more repeating in this press
-    holding.d.el.classList.remove('down');
-    if (!holding.open) clearTimeout(holding.timer);
-  }
-  menuEl.classList.toggle('armed', onMenu(e));
-}
-function endHold() {
+function endHold(reason) {
   if (!holding) return;
+  log('endHold', reason + (holding.open ? ' open' : ''));
   clearTimeout(holding.timer);
   holding = null;
   menuEl.hidden = true;
 }
-
-let dockPointer = '';         // what pressed the last key: 'touch', 'mouse' or 'pen'
-const downKeys = new Map();   // pointerId -> { el, timer }
-function releaseKey(id) {
-  if (holding && holding.id === id) endHold();
-  const d = downKeys.get(id);
-  if (!d) return;
+/* Take over a position, unless the browser left it out. */
+function place(d, p) {
+  const x = p.clientX, y = p.clientY;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || (x === 0 && y === 0)) { log('no position', x + ',' + y); return false; }
+  d.x = x;
+  d.y = y;
+  return true;
+}
+function moveKey(d, p, source) {
+  if (!holding || holding.d !== d || !place(d, p)) return;
+  const box = d.el.getBoundingClientRect(), off = outside(box, d);
+  d.drift = Math.max(d.drift, off);
+  const say = (what) => log(what, `${source} ${r1(d.x)},${r1(d.y)} key=${boxText(box)}`);
+  if (off > KEY_SLOP && !d.left) {
+    d.left = true;
+    say('left key');
+    clearTimeout(d.timer);                       // no more repeating in this press
+    d.el.classList.remove('down');
+  }
+  if (off > AWAY && !holding.open && !holding.away) {
+    holding.away = true;
+    say('away, no menu');
+    clearTimeout(holding.timer);
+  }
+  menuEl.classList.toggle('armed', onMenu());
+}
+function releaseKey(d, reason) {
+  if (downKeys.get(d.id) !== d) return;
+  log('releaseKey', `${d.name} ${reason} drift=${r1(Math.max(0, d.drift))}`);
+  if (holding && holding.d === d) endHold(reason);
   clearTimeout(d.timer);
   d.el.classList.remove('down');
-  downKeys.delete(id);
+  downKeys.delete(d.id);
 }
-const releaseAll = () => [...downKeys.keys()].forEach(releaseKey);
+function releaseAll(reason, which = () => true) {
+  log('releaseAll', reason + ' n=' + downKeys.size);
+  for (const d of [...downKeys.values()]) if (which(d)) releaseKey(d, reason);
+}
+/* The finger is up: on the menu that means clear. */
+function liftKey(d, p, reason) {
+  place(d, p);
+  const from = holding && holding.d === d && onMenu() ? holding.from : null;
+  releaseKey(d, reason);
+  if (from) clearNote(from);
+}
+const pointerText = (e) => `${e.pointerId} ${e.pointerType} ${r1(e.clientX)},${r1(e.clientY)} focus=${focusName()}`;
 dock.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   dockPointer = e.pointerType;
-  endHold();                          // a second finger calls the menu off
   const el = e.target.closest('.key');
+  log('pointerdown', (el ? keyName(el) : '-') + ' ' + pointerText(e));
+  endHold('second pointer');          // a second finger calls the menu off
   if (!el || e.button) return;
+  const stale = downKeys.get(e.pointerId);
+  if (stale) releaseKey(stale, 'pointer id reused');
   const k = KEYS[el.dataset.k];
-  const d = { el, timer: 0 };
+  const d = { el, name: keyName(el), id: e.pointerId, type: e.pointerType, touch: null, pointerGone: false, touchGone: false,
+    x: e.clientX, y: e.clientY, drift: 0, left: false, timer: 0 };
   el.classList.add('down');
   downKeys.set(e.pointerId, d);
   // Keys that swap keyboards wait for the click, and so does the strip, which can be scrolled.
   if (!k.run || el.closest('#strip')) return;
   handledAt = e.timeStamp;
-  if (el.dataset.k === 'back') { ensureFocus(); startHold(d, e.pointerId); }
+  if (el.dataset.k === 'back') { ensureFocus(); startHold(d); }
   k.run();
   if (k.repeat) {
-    const again = () => { k.run(); d.timer = setTimeout(again, k.repeat); };
+    let n = 0;
+    const again = () => { log('repeat', ++n); k.run(); d.timer = setTimeout(again, k.repeat); };
     d.timer = setTimeout(again, 420);
   }
 });
-window.addEventListener('pointermove', moveHold);
-window.addEventListener('pointerup', (e) => {
-  const from = holding && holding.id === e.pointerId && onMenu(e) ? holding.from : null;
-  releaseKey(e.pointerId);
-  if (from) clearNote(from);
+window.addEventListener('pointermove', (e) => {
+  const d = downKeys.get(e.pointerId);
+  if (d && !d.pointerGone) moveKey(d, e, 'pointer');
 });
-window.addEventListener('pointercancel', (e) => releaseKey(e.pointerId));
-window.addEventListener('blur', releaseAll);
+window.addEventListener('pointerup', (e) => {
+  const d = downKeys.get(e.pointerId);
+  if (!d) return;
+  log('pointerup', d.name + ' ' + pointerText(e));
+  liftKey(d, e, 'pointerup');
+});
+window.addEventListener('pointercancel', (e) => {
+  const d = downKeys.get(e.pointerId);
+  if (!d) return;
+  log('pointercancel', d.name + ' ' + pointerText(e) + ' touch=' + (d.touch === null ? 'none' : d.touchGone ? 'gone' : 'down'));
+  d.pointerGone = true;
+  if (d.touch === null || d.touchGone) releaseKey(d, 'pointercancel');
+});
+dock.addEventListener('lostpointercapture', (e) => log('lostcapture', e.pointerId));
+window.addEventListener('blur', () => {
+  log('window blur', 'focus=' + focusName());
+  releaseAll('window blur', (d) => d.type !== 'touch');   // iOS sends this during a touch, too
+});
+window.addEventListener('focus', () => log('window focus'));
+
+const touchKey = (t) => [...downKeys.values()].find((d) => d.touch === t.identifier);
 dock.addEventListener('touchstart', (e) => {
   // Keys that swap keyboards need the real click: iOS only opens a keyboard from one.
-  const el = e.target.closest('.key');
-  if ((!el || KEYS[el.dataset.k].run) && !e.target.closest('#strip') && e.cancelable) e.preventDefault();
+  const el = e.target.closest('.key'), strip = e.target.closest('#strip');
+  const direct = (!el || !!KEYS[el.dataset.k].run) && !strip;
+  if (direct && e.cancelable) e.preventDefault();
+  log('touchstart', `n=${e.touches.length} prevented=${e.defaultPrevented}`);
+  const present = new Set([...e.touches].map((t) => t.identifier));
+  for (const d of [...downKeys.values()]) if (d.touch !== null && !present.has(d.touch)) releaseKey(d, 'touch is gone');
+  if (!el || !direct) return;
+  // The pointerdown of this same touch came just before.
+  const d = [...downKeys.values()].find((x) => x.el === el && x.type === 'touch' && x.touch === null);
+  if (d) d.touch = e.changedTouches[0].identifier;
 }, { passive: false });
+dock.addEventListener('touchmove', (e) => {
+  for (const t of e.changedTouches) {
+    const d = touchKey(t);
+    if (d && d.pointerGone) moveKey(d, t, 'touch');
+  }
+}, { passive: true });
+dock.addEventListener('touchend', (e) => {
+  log('touchend', `n=${e.touches.length} prevented=${e.defaultPrevented}`);
+  for (const t of e.changedTouches) { const d = touchKey(t); if (d) liftKey(d, t, 'touchend'); }
+});
+dock.addEventListener('touchcancel', (e) => {
+  log('touchcancel', `n=${e.touches.length}`);
+  for (const t of e.changedTouches) {
+    const d = touchKey(t);
+    if (!d) continue;
+    d.touchGone = true;
+    if (d.pointerGone) releaseKey(d, 'touchcancel');
+  }
+});
 dock.addEventListener('mousedown', (e) => e.preventDefault());
 dock.addEventListener('contextmenu', (e) => e.preventDefault());
 dock.addEventListener('click', (e) => {
@@ -1327,22 +1488,45 @@ function paintDock() {
   $('accessory').hidden = mode !== 'system';
   $('closed').hidden = mode !== 'closed';
   dock.classList.toggle('closed', mode === 'closed');
-  ta.setAttribute('inputmode', mode === 'system' ? 'text' : 'none');
+  const im = mode === 'system' ? 'text' : 'none';
+  if (ta.getAttribute('inputmode') !== im) ta.setAttribute('inputmode', im);
+  log('inputmode', im + ' dock=' + mode);
 }
 /* Runs inside the click on the key: iOS only opens a keyboard from a real tap. */
 function setDock(mode, focus) {
+  log('setDock', mode + ' focus=' + !!focus + ' by=' + dockPointer + ' active=' + focusName());
   const wasFocused = document.activeElement === ta;
   if (wasFocused) { flushEdit(); readSelection(); }
   const swap = (mode === 'system') !== (state.settings.dock === 'system');
   state.settings.dock = mode;
-  releaseAll();
+  releaseAll('setDock');
   showLayer('digits');
-  if (focus) ensureFocus();
-  paintDock();                 // changes inputmode, while the note has the focus
-  if (focus && swap) renewFocus();
-  else if (!focus && mode === 'closed' && !hasMouse) ta.blur();
-  if (focus && swap && mode === 'system' && dockPointer === 'touch') setTimeout(hintKeyboard, 700);
+  if (swap && mode === 'system') {
+    noFocusUntil = 0;
+    paintDock();               // inputmode first, then the focus change that acts on it
+    renewFocus();
+    if (dockPointer === 'touch') setTimeout(hintKeyboard, 700);
+  } else if (swap && (isIOS || dockPointer !== 'mouse')) {
+    // Once open, the iOS keyboard survives a change of inputmode and even of focus. Only giving
+    // up the focus closes it; the next key press or tap on the note takes the focus again.
+    ta.blur();
+    $('hop').blur();
+    paintDock();
+    noFocusUntil = performance.now() + 700;
+    for (const ms of [350, 750]) setTimeout(settle, ms);
+  } else {
+    paintDock();
+    if (focus) ensureFocus();
+    else if (mode === 'closed' && !hasMouse) ta.blur();
+  }
   touch();
+  layout();
+  revealCaret();
+}
+/* The last viewport event can come before the keyboard is fully gone, so look again. */
+function settle() {
+  if (state.settings.dock === 'system') return;
+  unscroll('settle');
   layout();
   revealCaret();
 }
@@ -1357,6 +1541,7 @@ function renewFocus() {
   ta.focus({ preventScroll: true });
   if (document.activeElement === hop) hop.blur();
   hopping = false;
+  log('renewFocus', 'active=' + focusName());
   setSelection(keep.start, keep.end);
 }
 function hintKeyboard() {
@@ -1374,28 +1559,42 @@ ta.addEventListener('click', () => {
 
 /* ---------- Viewport ---------- */
 /* iOS lays the keyboard over the page without resizing it; only visualViewport knows. */
+let laidOut = '';
 function layout() {
   const vv = window.visualViewport;
   const keyboard = !!vv && Math.abs(vv.scale - 1) < 0.05 && root.clientHeight - vv.height > 100;
+  const top = keyboard ? vv.offsetTop + 'px' : '', height = keyboard ? vv.height + 'px' : '';
+  const next = `kb=${keyboard} top=${top} height=${height}`;
+  if (next === laidOut) return;
+  log('layout', laidOut + ' -> ' + next);
+  laidOut = next;
   app.classList.toggle('kb', keyboard);
-  app.style.top = keyboard ? vv.offsetTop + 'px' : '';
+  app.style.top = top;
   app.style.bottom = keyboard ? 'auto' : '';
-  app.style.height = keyboard ? vv.height + 'px' : '';
+  app.style.height = height;
+}
+/* The page itself never scrolls, but iOS tries. */
+function unscroll(why) {
+  if (!scrollX && !scrollY) return;
+  log('scrollTo 0,0', `${why} from ${r1(scrollX)},${r1(scrollY)}`);
+  scrollTo(0, 0);
 }
 function onViewport() {
   const before = app.style.height;
   layout();
-  if (app.style.height !== before && document.activeElement === ta) revealCaret();
+  if (app.style.height !== before && (document.activeElement === ta || state.settings.dock === 'keypad')) revealCaret();
 }
 if (window.visualViewport) {
-  visualViewport.addEventListener('resize', onViewport);
-  visualViewport.addEventListener('scroll', onViewport);
+  for (const type of ['resize', 'scroll']) {
+    visualViewport.addEventListener(type, () => { log('vv ' + type, viewText()); onViewport(); });
+  }
 }
-window.addEventListener('scroll', () => { if (scrollY || scrollX) scrollTo(0, 0); });
-ta.addEventListener('focus', () => afterLayout(false));
+window.addEventListener('scroll', () => { log('window scroll', r1(scrollX) + ',' + r1(scrollY)); unscroll('scroll'); });
+ta.addEventListener('focus', () => { log('ta focus', hopping ? 'hopping' : ''); afterLayout(false); });
 ta.addEventListener('blur', () => {
+  log('ta blur', hopping ? 'hopping' : '');
   if (hopping) return;
-  scrollTo(0, 0);
+  unscroll('blur');
   afterLayout(false);
 });
 /* How far this browser indents textarea text beyond its padding: see how much wider than its
@@ -1537,7 +1736,7 @@ for (const dlg of document.querySelectorAll('dialog')) {
 document.querySelector('header').addEventListener('mousedown', (e) => e.preventDefault());
 $('btn-notes').onclick = $('title').onclick = () => { asking = null; rememberView(); renderNotes(); openSheet($('dlg-notes')); };
 $('btn-clear').onclick = () => { closeSheet($('dlg-more')); clearNote(editPoint()); };
-$('btn-more').onclick = () => { paintSettings(); $('btn-clear').disabled = !note.text; checkOffline(); openSheet($('dlg-more')); };
+$('btn-more').onclick = () => { paintSettings(); $('diag-text').hidden = true; $('btn-clear').disabled = !note.text; checkOffline(); openSheet($('dlg-more')); };
 $('btn-undo').onclick = undo;
 $('btn-redo').onclick = redo;
 $('btn-new').onclick = () => { newNote(); closeSheet($('dlg-notes')); };
@@ -1572,6 +1771,8 @@ function applySettings() {
   document.querySelector('meta[name="color-scheme"]').content = theme;
   document.querySelector('meta[name="theme-color"]').content = theme === 'dark' ? '#16181d' : '#fdfdfc';
   root.classList.toggle('plain', !s.syntax);
+  diagEl.hidden = !s.diagnostics;
+  if (s.diagnostics) paintLog();
   $('keypad').querySelector('[data-k="dec"]').textContent = s.decimalSeparator;
   $('keypad').querySelector('[data-k="sep"]').textContent = argSeparator();
   paintDock();
@@ -1583,6 +1784,7 @@ function paintSettings() {
   for (const r of document.querySelectorAll('#dlg-more input[type="radio"]')) r.checked = s[r.name] === r.value;
   $('set-grouping').checked = s.grouping;
   $('set-syntax').checked = s.syntax;
+  $('set-diag').checked = s.diagnostics;
   $('dec-out').textContent = s.maxDecimals;
   $('dec-less').disabled = s.maxDecimals <= 0;
   $('dec-more').disabled = s.maxDecimals >= 10;
@@ -1600,6 +1802,7 @@ $('dlg-more').addEventListener('change', (e) => {
   if (t.type === 'radio') change(t.name, t.value);
   else if (t === $('set-grouping')) change('grouping', t.checked);
   else if (t === $('set-syntax')) change('syntax', t.checked);
+  else if (t === $('set-diag')) change('diagnostics', t.checked);
 });
 $('dec-less').onclick = () => change('maxDecimals', Math.max(0, state.settings.maxDecimals - 1));
 $('dec-more').onclick = () => change('maxDecimals', Math.min(10, state.settings.maxDecimals + 1));
@@ -1615,6 +1818,20 @@ function noteWithResults() {
     return expr + ' = ' + line.display + comment;
   }).join('\n');
 }
+$('btn-diag').onclick = () => {
+  const str = [$('about').textContent, navigator.userAgent, `inner ${innerWidth}x${innerHeight}`, 'vv ' + viewText(), 'dpr ' + devicePixelRatio,
+    'standalone ' + navigator.standalone, 'inset ' + getComputedStyle(root).getPropertyValue('--inset').trim(), 'dock ' + state.settings.dock,
+    'inputmode ' + ta.getAttribute('inputmode')].join(' | ') + '\n' + logLines.join('\n');
+  copyText(str, 'Copied diagnostics', () => {
+    const box = $('diag-text');
+    box.value = str;
+    box.hidden = false;
+    box.focus({ preventScroll: true });       // scrolling to it could push the sheet itself off
+    box.parentNode.scrollTop = box.parentNode.scrollHeight;
+    box.select();
+    toast('Select all of the text and copy it');
+  });
+};
 $('btn-copy').onclick = () => copyText(noteWithResults(), 'Copied note');
 
 $('btn-export').onclick = async () => {
@@ -1650,7 +1867,7 @@ function importBackup(json) {
     const incoming = { ...data.settings };
     if (incoming.themeChosen !== true) { delete incoming.theme; delete incoming.themeChosen; }
     state.settings = { ...cleanSettings({ ...state.settings, ...incoming }), dock: state.settings.dock, hintDismissed: state.settings.hintDismissed,
-      offlineReadyShown: state.settings.offlineReadyShown };
+      offlineReadyShown: state.settings.offlineReadyShown, diagnostics: state.settings.diagnostics };
   }
   applySettings();
   paintSettings();
@@ -1786,7 +2003,7 @@ function checkStorage() {
   try { adopt(localStorage.getItem(KEY)); } catch (e) {}
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') { releaseAll(); flushAndSave(); } else { checkStorage(); setUpOffline(); checkOffline(); }
+  if (document.visibilityState === 'hidden') { releaseAll('hidden'); flushAndSave(); } else { checkStorage(); setUpOffline(); checkOffline(); }
 });
 window.addEventListener('pagehide', flushAndSave);
 document.addEventListener('freeze', flushAndSave);

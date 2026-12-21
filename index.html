@@ -5,6 +5,7 @@
 <title>Sumpad</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="A notepad that does the sums.">
+<meta name="robots" content="noindex, nofollow">
 <meta name="format-detection" content="telephone=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -275,6 +276,9 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
 .group { margin: 0; padding: 22px 18px 6px; font-size: 15px; font-weight: 600; color: var(--dim); }
 .set { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 54px; padding: 5px 18px; border-bottom: 1px solid var(--hair); }
 .set small { display: block; color: var(--dim); font-size: 14px; }
+.set .text-btn { flex: none; }
+#offline-text { overflow-wrap: anywhere; white-space: pre-line; -webkit-user-select: text; user-select: text; }
+#about { margin: 0; padding: 16px 18px 4px; font-size: 14px; color: var(--dim); }
 .seg { flex: none; display: flex; padding: 2px; border-radius: 9px; background: var(--column); box-shadow: inset 0 0 0 1px var(--hair); }
 .seg label { position: relative; }
 .seg input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; width: 100%; height: 100%; }
@@ -353,6 +357,7 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
       <button class="action" id="btn-copy">Copy note with results</button>
       <button class="action" id="btn-export">Export backup</button>
       <label class="action">Import backup<input type="file" id="file-import" accept=".json,application/json"></label>
+      <div class="set"><span>Offline use<small id="offline-text" role="status"></small></span><button type="button" class="text-btn" id="offline-retry" hidden>Try again</button></div>
 
       <h3 class="group">Numbers</h3>
       <div class="set"><span>Decimal separator</span>
@@ -377,6 +382,7 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
           <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
         </div></div>
       <label class="set"><span>Syntax colours<small>Turn off if the cursor and the text don&#x2019;t line up</small></span><input type="checkbox" class="switch" id="set-syntax"></label>
+      <p id="about"></p>
     </div>
   </div>
 </dialog>
@@ -388,6 +394,7 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
 <script id="ui">
 (function () {
 'use strict';
+const APP_VERSION = '2026-12-22.1';   // bump on every deploy; shown at the bottom of Options
 const E = globalThis.CalcEngine;
 if (!E) { document.documentElement.classList.add('failed'); return; }
 
@@ -446,6 +453,7 @@ function cleanSettings(s) {
     themeChosen: s.themeChosen === true,
     dock: pick(s.dock, DOCKS, hasMouse ? 'closed' : 'keypad'),
     hintDismissed: s.hintDismissed === true,
+    offlineReadyShown: s.offlineReadyShown === true,
   };
 }
 function cleanNote(n) {
@@ -1344,13 +1352,14 @@ for (const dlg of document.querySelectorAll('dialog')) {
 }
 document.querySelector('header').addEventListener('mousedown', (e) => e.preventDefault());
 $('btn-notes').onclick = $('title').onclick = () => { asking = null; rememberView(); renderNotes(); openSheet($('dlg-notes')); };
-$('btn-more').onclick = () => { paintSettings(); openSheet($('dlg-more')); };
+$('btn-more').onclick = () => { paintSettings(); checkOffline(); openSheet($('dlg-more')); };
 $('btn-undo').onclick = undo;
 $('btn-redo').onclick = redo;
 $('btn-new').onclick = () => { newNote(); closeSheet($('dlg-notes')); };
 
 /* ---------- Notice under the header ---------- */
-const inBrowserTab = isIOS && !navigator.standalone && !matchMedia('(display-mode: standalone)').matches;
+const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const inBrowserTab = isIOS && !standalone;
 function paintNotice() {
   const el = $('notice'), hint = inBrowserTab && !state.settings.hintDismissed;
   el.hidden = !loadBlocked && !hint;
@@ -1452,10 +1461,11 @@ function importBackup(json) {
     else if (n.updatedAt > state.notes[i].updatedAt) { state.notes[i] = n; histories.delete(n.id); updated++; }
   }
   if (data.settings && typeof data.settings === 'object') {
-    // How this device is used (keypad, dismissed hint) stays as it is; everything else comes from the backup.
+    // How this device is used (keypad, messages already seen) stays as it is; everything else comes from the backup.
     const incoming = { ...data.settings };
     if (incoming.themeChosen !== true) { delete incoming.theme; delete incoming.themeChosen; }
-    state.settings = { ...cleanSettings({ ...state.settings, ...incoming }), dock: state.settings.dock, hintDismissed: state.settings.hintDismissed };
+    state.settings = { ...cleanSettings({ ...state.settings, ...incoming }), dock: state.settings.dock, hintDismissed: state.settings.hintDismissed,
+      offlineReadyShown: state.settings.offlineReadyShown };
   }
   applySettings();
   paintSettings();
@@ -1477,6 +1487,112 @@ $('file-import').addEventListener('change', async (e) => {
   importBackup(json);
 });
 
+/* ---------- Offline use ---------- */
+/* What the service worker is up to, in words, because on a phone there is no other way to see it. */
+const offlineAllowed = ['localhost', '127.0.0.1'].includes(location.hostname)
+  ? new URLSearchParams(location.search).get('sw') === '1' : location.protocol === 'https:';
+let offline = 'working';      // address | missing | working | ready | failed
+let offlineBusy = false, workerError = '';
+
+function showOffline(status, detail = '') {
+  offline = status;
+  $('offline-text').textContent = {
+    address: 'Not active on this address',
+    missing: 'Not available in this browser\nOpen Sumpad in Safari, or from the Home Screen icon.',
+    working: 'Getting ready...' + (detail && ' (' + detail + ')'),
+    ready: 'Ready - works without internet (' + detail + ' files)',
+    failed: 'Could not be set up: ' + detail,
+  }[status];
+  $('offline-retry').hidden = status !== 'failed';
+}
+const errorText = (e) => (e && e.name ? e.name + ': ' + e.message : String(e));
+/* Number of files stored for offline use, 0 when the page itself isn't among them. */
+async function countCached() {
+  for (const name of await caches.keys()) {
+    if (!name.startsWith('sumpad-')) continue;
+    const cache = await caches.open(name);
+    if (await cache.match(new URL('./', location.href).href, { ignoreVary: true })) return (await cache.keys()).length;
+  }
+  return 0;
+}
+/* Resolves when the worker is active, rejects when installing it failed. */
+function activated(worker) {
+  return new Promise((resolve, reject) => {
+    const look = () => {
+      if (worker.state === 'activated') resolve();
+      else if (worker.state === 'redundant') {
+        // The worker's own message with the reason may arrive just after this.
+        setTimeout(() => reject(workerError || new Error('the service worker stopped while installing')), 300);
+      } else showOffline('working', worker.state);
+    };
+    worker.addEventListener('statechange', look);
+    look();
+  });
+}
+function refill(worker) {
+  return new Promise((resolve, reject) => {
+    const { port1, port2 } = new MessageChannel();
+    const timer = setTimeout(() => reject(new Error('the service worker did not answer')), 20000);
+    port1.onmessage = (e) => { clearTimeout(timer); if (e.data.error) reject(e.data.error); else resolve(); };
+    worker.postMessage({ type: 'sumpad-refill' }, [port2]);
+  });
+}
+const watched = new WeakSet();
+async function setUpOffline() {
+  if (offlineBusy || offline === 'ready') return;
+  if (!offlineAllowed) { showOffline('address'); return; }
+  if (!navigator.serviceWorker) { showOffline('missing'); return; }
+  offlineBusy = true;
+  workerError = '';
+  showOffline('working', 'registering');
+  try {
+    const reg = await navigator.serviceWorker.register('sw.js');
+    if (!watched.has(reg)) {
+      watched.add(reg);
+      reg.addEventListener('updatefound', () => {     // a later deploy: count again when it is in
+        const worker = reg.installing;
+        if (worker) worker.addEventListener('statechange', () => { if (worker.state === 'activated') checkOffline(); });
+      });
+    }
+    if (!reg.active) {
+      const worker = reg.installing || reg.waiting;
+      if (worker) await activated(worker); else await navigator.serviceWorker.ready;
+    }
+    let count = await countCached();
+    if (!count) {
+      showOffline('working', 'storing files');
+      await refill(reg.active);
+      count = await countCached();
+    }
+    if (!count) throw new Error('the files were not stored');
+    showOffline('ready', count);
+    if (!state.settings.offlineReadyShown) {
+      state.settings.offlineReadyShown = true;
+      touch();
+      toast('Ready to use offline');
+    }
+  } catch (e) { showOffline('failed', errorText(e)); }
+  offlineBusy = false;
+}
+/* Once ready, make sure it still is: the browser may have thrown the files away. */
+async function checkOffline() {
+  if (offline !== 'ready' || offlineBusy) return;
+  let count = 0;
+  try { count = await countCached(); } catch (e) {}
+  if (count) { showOffline('ready', count); return; }
+  offline = 'working';
+  setUpOffline();
+}
+if (navigator.serviceWorker) {
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data && e.data.type === 'sumpad-install-error') workerError = e.data.text;
+  });
+  if (navigator.serviceWorker.startMessages) navigator.serviceWorker.startMessages();
+}
+window.addEventListener('online', setUpOffline);
+$('offline-retry').onclick = setUpOffline;
+$('about').textContent = 'Sumpad ' + APP_VERSION + ' - engine ' + E.version + ' - ' + (standalone ? 'Home Screen app' : 'Browser tab');
+
 /* ---------- Lifecycle ---------- */
 function flushAndSave() { flushEdit(); save(); }
 function checkStorage() {
@@ -1484,7 +1600,7 @@ function checkStorage() {
   try { adopt(localStorage.getItem(KEY)); } catch (e) {}
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') { releaseAll(); flushAndSave(); } else checkStorage();
+  if (document.visibilityState === 'hidden') { releaseAll(); flushAndSave(); } else { checkStorage(); setUpOffline(); checkOffline(); }
 });
 window.addEventListener('pagehide', flushAndSave);
 document.addEventListener('freeze', flushAndSave);
@@ -1503,12 +1619,7 @@ if (startupToast) toast(startupToast);
 if (hasMouse || state.settings.dock === 'keypad') ensureFocus();
 
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-if ('serviceWorker' in navigator) {
-  const local = ['localhost', '127.0.0.1'].includes(location.hostname);
-  if (local ? new URLSearchParams(location.search).get('sw') === '1' : location.protocol === 'https:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
-  }
-}
+setUpOffline();
 })();
 </script>
 </body>

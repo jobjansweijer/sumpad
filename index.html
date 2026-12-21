@@ -56,13 +56,12 @@
   --gut: 36px;                               /* line-number gutter */
   --res: clamp(116px, 35vw, 220px);          /* result column */
   --top: 6px;
-  /* iOS lays textarea text out ~3px further in than its padding says, on both sides, and
-     there is no way to switch that off. The overlay adds the same inset. Tune it here. */
-  --ios-inset: 0px;
+  /* Some iOS versions lay textarea text out a few px further in than its padding says, on both
+     sides. The overlay adds the same inset; measureInset() finds out how much at startup. */
+  --inset: 0px;
   --font: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   color-scheme: light;
 }
-:root.ios { --ios-inset: 3px; }
 :root[data-theme="dark"] {
   --paper: #16181d;
   --column: #1c1f26;
@@ -122,7 +121,7 @@ header { flex: none; display: flex; align-items: center; height: 48px; padding: 
 /* Everything that influences where text wraps is shared by the textarea and the overlay.
    Kerning, ligatures and contextual alternates are off because the overlay splits the text
    into coloured spans, and shaping does not carry across span boundaries. */
-#ta, .t {
+#ta, .t, .probe {
   font-family: var(--font); font-size: var(--fs); line-height: var(--lh); font-weight: 400; font-style: normal;
   letter-spacing: 0; word-spacing: 0; text-indent: 0; text-align: left; text-transform: none; tab-size: 4;
   white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; line-break: auto; hyphens: none; -webkit-hyphens: none;
@@ -138,7 +137,7 @@ header { flex: none; display: flex; align-items: center; height: 48px; padding: 
 #ta::selection { background: var(--tint-strong); }
 #overlay { position: relative; flex: 1 0 auto; padding: var(--top) 0 96px; pointer-events: none; }
 .row { contain: layout style; position: relative; min-height: var(--lh); box-shadow: inset 0 -1px var(--hair); }
-.t { min-height: var(--lh); padding: 0 calc(var(--res) + 8px + var(--ios-inset)) 0 calc(var(--gut) + 6px + var(--ios-inset)); }
+.t { min-height: var(--lh); padding: 0 calc(var(--res) + 8px + var(--inset)) 0 calc(var(--gut) + 6px + var(--inset)); }
 .n {
   position: absolute; left: 0; top: 0; width: var(--gut); padding-right: 7px; text-align: right;
   font-size: 12px; line-height: calc(var(--lh) + 1px); font-variant-numeric: tabular-nums; color: var(--dim);
@@ -171,8 +170,14 @@ header { flex: none; display: flex; align-items: center; height: 48px; padding: 
 /* Hint for an empty note. Drawn from the note's own text, so it can never cover a real line. */
 #overlay.empty .t::before { content: "Type a sum"; color: var(--dim); visibility: visible; }
 
-/* Drawn caret, for keypad mode: iOS can leave the textarea without a visible one (at launch,
-   after a sheet), although the keypad types into it just the same. */
+.probe {
+  position: fixed; top: 0; left: -999px; display: block; box-sizing: content-box; height: 0; margin: 0; padding: 0; border: 0;
+  border-radius: 0; overflow: hidden; resize: none; visibility: hidden; -webkit-appearance: none; appearance: none;
+}
+
+/* The caret is drawn in every mode, because the native one falls short on iOS: it sits half a
+   line gap too high in lines this tall, and is missing at launch and after a sheet, although
+   the keypad types into the note just the same. */
 #caret {
   position: absolute; left: -1px; top: 6px; width: 2px; height: 24px; border-radius: 1px; background: var(--accent);
   animation: blink 1.1s step-end infinite;
@@ -237,6 +242,23 @@ header { flex: none; display: flex; align-items: center; height: 48px; padding: 
 }
 @media (max-height: 480px) { .key { height: 44px; } #keypad { gap: 4px; } .keys { gap: 4px; } }
 
+/* Holding backspace: the finger slides from the key down onto this. The label sits at the left,
+   away from the finger. */
+.key[data-k="back"] { touch-action: none; }
+#hold-menu {
+  position: fixed; z-index: 5; display: flex; align-items: center; gap: 12px; width: 208px; height: 64px; padding: 0 18px;
+  border-radius: 12px; background: var(--paper); color: var(--danger); border: 1px solid var(--danger);
+  box-shadow: 0 6px 20px var(--scrim); font-size: 18px; font-weight: 600; white-space: nowrap;
+  pointer-events: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  transform-origin: 100% 0; animation: drop .11s ease-out;
+}
+#hold-menu[hidden] { display: none; }
+#hold-menu.armed { background: var(--danger); color: var(--paper); }
+@keyframes drop { from { opacity: 0; transform: translateY(-10px) scale(.95); } }
+
+/* Takes the focus for a moment when keyboards are swapped, so it has to be focusable. */
+#hop { position: fixed; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; pointer-events: none; }
+
 /* Sheets */
 dialog {
   position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
@@ -270,6 +292,8 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
 .danger { color: var(--danger); }
 
 .action { display: flex; align-items: center; width: 100%; min-height: 50px; padding: 0 18px; border-bottom: 1px solid var(--hair); color: var(--accent); text-align: left; cursor: pointer; }
+.action.danger { color: var(--danger); }
+.action:disabled { color: var(--dim); cursor: default; }
 .action:active { background: var(--tint); }
 .action:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
 .action input { position: absolute; opacity: 0; width: 1px; height: 1px; }
@@ -295,9 +319,13 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
 #toast {
   position: fixed; z-index: 10; left: 50%; top: calc(env(safe-area-inset-top) + 58px); transform: translateX(-50%);
   width: max-content; max-width: min(88vw, 420px); padding: 10px 16px; border-radius: 10px; background: var(--ink); color: var(--paper);
-  font-size: 15px; text-align: center; pointer-events: none; opacity: 0; transition: opacity .18s;
+  font-size: 15px; text-align: center; pointer-events: none; opacity: 0;
 }
-#toast.on { opacity: 1; }
+#toast { visibility: hidden; transition: opacity .18s, visibility .18s; }
+#toast.on { opacity: 1; visibility: visible; }
+#toast.act { display: flex; align-items: center; gap: 6px; padding: 0 4px 0 16px; }
+#toast.act.on { pointer-events: auto; }
+#toast button { min-width: 44px; min-height: 44px; padding: 0 12px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
 #fail { display: none; padding: 32px 24px; max-width: 32em; margin: 0 auto; }
 .failed #app { display: none; }
 .failed #fail { display: block; }
@@ -340,7 +368,9 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
     <div id="keypad"></div>
     <div id="accessory" hidden></div>
     <div id="closed" hidden></div>
+    <div id="hold-menu" aria-hidden="true" hidden><svg width="24" height="24" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7M10.5 10.5v5.5M13.5 10.5v5.5"/></svg><span>Clear note</span></div>
   </div>
+  <input id="hop" type="text" inputmode="none" tabindex="-1" aria-hidden="true" autocomplete="off">
 </div>
 
 <dialog id="dlg-notes" aria-labelledby="h-notes">
@@ -357,6 +387,7 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
       <button class="action" id="btn-copy">Copy note with results</button>
       <button class="action" id="btn-export">Export backup</button>
       <label class="action">Import backup<input type="file" id="file-import" accept=".json,application/json"></label>
+      <button class="action danger" id="btn-clear">Clear note</button>
       <div class="set"><span>Offline use<small id="offline-text" role="status"></small></span><button type="button" class="text-btn" id="offline-retry" hidden>Try again</button></div>
 
       <h3 class="group">Numbers</h3>
@@ -394,7 +425,7 @@ dialog.closing::backdrop { opacity: 0; transition: opacity .2s; }
 <script id="ui">
 (function () {
 'use strict';
-const APP_VERSION = '2026-12-22.1';   // bump on every deploy; shown at the bottom of Options
+const APP_VERSION = '2026-12-22.3';   // bump on every deploy; shown at the bottom of Options
 const E = globalThis.CalcEngine;
 if (!E) { document.documentElement.classList.add('failed'); return; }
 
@@ -404,21 +435,30 @@ const app = $('app'), scroller = $('scroller'), overlay = $('overlay'), ta = $('
 
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-if (isIOS) root.classList.add('ios');
 const hasMouse = !isIOS && matchMedia('(hover: hover) and (pointer: fine)').matches;
 
 /* ---------- Toast ---------- */
 const toastEl = $('toast');
 let toastTimer = 0;
-function toast(msg) {
+function toast(msg, action) {     // action: { label, run }
   // An open sheet sits in the browser's top layer, so the toast has to live inside it.
   const host = document.querySelector('dialog[open]') || document.body;
   if (toastEl.parentNode !== host) host.appendChild(toastEl);
   toastEl.textContent = msg;
+  toastEl.classList.toggle('act', !!action);
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = action.label;
+    b.onclick = () => { hideToast(); action.run(); };
+    toastEl.append(b);
+  }
   toastEl.classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('on'), 2200);
+  toastTimer = setTimeout(hideToast, action ? 6000 : 2200);
 }
+function hideToast() { toastEl.classList.remove('on'); }
+toastEl.addEventListener('mousedown', (e) => e.preventDefault());   // focus stays in the note
 
 /* ---------- State and persistence ---------- */
 const KEY = 'sumpad.v1';
@@ -649,7 +689,7 @@ function travel(step) {
   tappedRefEnd = -1;
   const h = history(), to = h.at + step;
   if (to < 0 || to >= h.list.length) return;
-  const caret = step < 0 ? h.list[h.at].before : h.list[to].after;
+  const caret = step < 0 ? h.list[to + 1].before : h.list[to].after;
   h.at = to;
   h.kind = '';
   note.text = ta.value = h.list[to].text;
@@ -660,6 +700,35 @@ function travel(step) {
   revealCaret();
 }
 const undo = () => travel(-1), redo = () => travel(1);
+/* The note and its undo history as they are now, so a whole press can become one step. */
+function editPoint() {
+  const h = history();
+  return { note, text: note.text, sel, list: h.list.map((x) => ({ ...x })), at: h.at };
+}
+/* Empty the active note, as one undo step that leads back to `from`. */
+function clearNote(from) {
+  if (from.note !== note || !from.text) return;
+  const h = history();
+  h.list = from.list;
+  h.at = from.at;
+  tappedRefEnd = -1;
+  note.text = ta.value = '';
+  note.updatedAt = Date.now();
+  setSelection(0);
+  pushHistory('clear', from.sel, '', sel);
+  const entry = h.list[h.at], id = note.id;
+  render();
+  touch();
+  revealCaret();
+  toast('Note cleared', { label: 'Undo', run() {
+    // Back to before the clear, also when something was typed or another note was opened since.
+    if (!state.notes.some((n) => n.id === id)) return;
+    if (note.id !== id) openNote(id);
+    flushEdit();
+    const now = history(), i = now.list.indexOf(entry);
+    if (i > 0 && now.at >= i) travel(i - 1 - now.at);
+  } });
+}
 
 /* ---------- Selection ---------- */
 /* Tracked separately, so taps keep working where the caret was when the textarea lost focus. */
@@ -823,7 +892,9 @@ function caretRect() {
 }
 const caretEl = $('caret');
 function placeCaret() {
-  const own = state.settings.dock === 'keypad' && state.settings.syntax && sel.start === sel.end;
+  // The keypad types into the note even without focus, so there the caret always shows.
+  const own = state.settings.syntax && sel.start === sel.end &&
+    (state.settings.dock === 'keypad' || document.activeElement === ta);
   const c = own && caretRect();
   root.classList.toggle('own-caret', !!c);
   caretEl.hidden = !c;
@@ -1115,7 +1186,7 @@ const KEYS = {
   show: { label: ICON.hide + '<span>Show keypad</span>', name: 'Show keypad', click: () => setDock('keypad', true) },
   left: { label: ICON.left, name: 'Move left', run: () => moveCaret(-1), repeat: 90 },
   right: { label: ICON.right, name: 'Move right', run: () => moveCaret(1), repeat: 90 },
-  back: { label: ICON.back, name: 'Delete', cls: 'op', run: backspace, repeat: 70 },
+  back: { label: ICON.back, name: 'Delete. Hold to clear the note', cls: 'op', run: backspace, repeat: 70 },
   enter: { label: ICON.enter, name: 'New line', cls: 'enter', run: () => typeKey('\n') },
   dec: { label: '.', name: 'Decimal separator', run: () => typeKey(state.settings.decimalSeparator) },
   '-': { label: '\u2212', name: 'Minus', cls: 'op', run: () => typeKey('-') },
@@ -1157,8 +1228,49 @@ function showLayer(name) {
 }
 $('closed').innerHTML = buildKeys(['show']);
 
+/* Holding backspace long enough drops a menu from the key; the same touch slides onto it.
+   Touches stay captured by the key, so the menu is hit-tested by position. */
+const HOLD_MENU_MS = 1000;
+const MENU_SLOP = 12;        // px around the menu that still count as on it
+const menuEl = $('hold-menu');
+let holding = null;          // the pressed backspace: { d, id, from, timer, open }
+const inside = (box, e, slop) => e.clientX >= box.left - slop && e.clientX <= box.right + slop &&
+  e.clientY >= box.top - slop && e.clientY <= box.bottom + slop;
+const onMenu = (e) => holding.open && !inside(holding.d.el.getBoundingClientRect(), e, 0) &&
+  inside(menuEl.getBoundingClientRect(), e, MENU_SLOP);
+function startHold(d, id) {
+  const hold = holding = { d, id, from: editPoint(), open: false, timer: 0 };
+  try { d.el.setPointerCapture(id); } catch (e) {}
+  hold.timer = setTimeout(() => {
+    if (!hold.from.text) return;                 // it was empty already: nothing to clear
+    const key = d.el.getBoundingClientRect(), floor = $('keypad').getBoundingClientRect().bottom;
+    menuEl.classList.remove('armed');
+    menuEl.hidden = false;
+    menuEl.style.left = Math.max(8, key.right - menuEl.offsetWidth) + 'px';
+    menuEl.style.top = Math.min(key.bottom + 6, floor - menuEl.offsetHeight) + 'px';
+    hold.open = true;
+  }, HOLD_MENU_MS);
+}
+function moveHold(e) {
+  if (!holding || e.pointerId !== holding.id) return;
+  if (!inside(holding.d.el.getBoundingClientRect(), e, 0)) {
+    clearTimeout(holding.d.timer);               // off the key: no more repeating in this press
+    holding.d.el.classList.remove('down');
+    if (!holding.open) clearTimeout(holding.timer);
+  }
+  menuEl.classList.toggle('armed', onMenu(e));
+}
+function endHold() {
+  if (!holding) return;
+  clearTimeout(holding.timer);
+  holding = null;
+  menuEl.hidden = true;
+}
+
+let dockPointer = '';         // what pressed the last key: 'touch', 'mouse' or 'pen'
 const downKeys = new Map();   // pointerId -> { el, timer }
 function releaseKey(id) {
+  if (holding && holding.id === id) endHold();
   const d = downKeys.get(id);
   if (!d) return;
   clearTimeout(d.timer);
@@ -1168,6 +1280,8 @@ function releaseKey(id) {
 const releaseAll = () => [...downKeys.keys()].forEach(releaseKey);
 dock.addEventListener('pointerdown', (e) => {
   e.preventDefault();
+  dockPointer = e.pointerType;
+  endHold();                          // a second finger calls the menu off
   const el = e.target.closest('.key');
   if (!el || e.button) return;
   const k = KEYS[el.dataset.k];
@@ -1177,13 +1291,19 @@ dock.addEventListener('pointerdown', (e) => {
   // Keys that swap keyboards wait for the click, and so does the strip, which can be scrolled.
   if (!k.run || el.closest('#strip')) return;
   handledAt = e.timeStamp;
+  if (el.dataset.k === 'back') { ensureFocus(); startHold(d, e.pointerId); }
   k.run();
   if (k.repeat) {
     const again = () => { k.run(); d.timer = setTimeout(again, k.repeat); };
     d.timer = setTimeout(again, 420);
   }
 });
-window.addEventListener('pointerup', (e) => releaseKey(e.pointerId));
+window.addEventListener('pointermove', moveHold);
+window.addEventListener('pointerup', (e) => {
+  const from = holding && holding.id === e.pointerId && onMenu(e) ? holding.from : null;
+  releaseKey(e.pointerId);
+  if (from) clearNote(from);
+});
 window.addEventListener('pointercancel', (e) => releaseKey(e.pointerId));
 window.addEventListener('blur', releaseAll);
 dock.addEventListener('touchstart', (e) => {
@@ -1209,6 +1329,7 @@ function paintDock() {
   dock.classList.toggle('closed', mode === 'closed');
   ta.setAttribute('inputmode', mode === 'system' ? 'text' : 'none');
 }
+/* Runs inside the click on the key: iOS only opens a keyboard from a real tap. */
 function setDock(mode, focus) {
   const wasFocused = document.activeElement === ta;
   if (wasFocused) { flushEdit(); readSelection(); }
@@ -1216,13 +1337,32 @@ function setDock(mode, focus) {
   state.settings.dock = mode;
   releaseAll();
   showLayer('digits');
-  // iOS only swaps keyboards on a fresh focus. Blur, inputmode and focus all happen in this click.
-  if (wasFocused && (focus ? swap : mode === 'closed' && !hasMouse)) ta.blur();
-  paintDock();
   if (focus) ensureFocus();
+  paintDock();                 // changes inputmode, while the note has the focus
+  if (focus && swap) renewFocus();
+  else if (!focus && mode === 'closed' && !hasMouse) ta.blur();
+  if (focus && swap && mode === 'system' && dockPointer === 'touch') setTimeout(hintKeyboard, 700);
   touch();
   layout();
   revealCaret();
+}
+/* Blurring and refocusing the same element counts as no change in WebKit, and a field focused
+   without a tap (at launch) has no keyboard session at all. Going through another field makes
+   it a real focus change, which brings up the keyboard that belongs to the new inputmode. */
+let hopping = false;
+function renewFocus() {
+  const keep = sel, hop = $('hop');
+  hopping = true;
+  hop.focus({ preventScroll: true });
+  ta.focus({ preventScroll: true });
+  if (document.activeElement === hop) hop.blur();
+  hopping = false;
+  setSelection(keep.start, keep.end);
+}
+function hintKeyboard() {
+  layout();
+  if (state.settings.dock !== 'system' || app.classList.contains('kb') || document.querySelector('dialog[open]')) return;
+  toast('Tap the note to bring up the keyboard');
 }
 /* Reading with the keypad away, then tapping into the text: bring it back. */
 let lastPointer = '';   // Safari's click doesn't say what caused it
@@ -1252,7 +1392,51 @@ if (window.visualViewport) {
   visualViewport.addEventListener('scroll', onViewport);
 }
 window.addEventListener('scroll', () => { if (scrollY || scrollX) scrollTo(0, 0); });
-ta.addEventListener('blur', () => { scrollTo(0, 0); });
+ta.addEventListener('focus', () => afterLayout(false));
+ta.addEventListener('blur', () => {
+  if (hopping) return;
+  scrollTo(0, 0);
+  afterLayout(false);
+});
+/* How far this browser indents textarea text beyond its padding: see how much wider than its
+   text a textarea must be to keep it on one line, compared with a plain div. */
+function measureInset() {
+  let px = 0;
+  const made = [];
+  const add = (tag) => {
+    const el = document.createElement(tag);
+    el.className = 'probe';
+    el.setAttribute('aria-hidden', 'true');
+    made.push(el);
+    document.body.append(el);
+    return el;
+  };
+  try {
+    const text = 'MMMMMMMMMM';
+    const span = add('span');
+    span.style.width = 'max-content';
+    span.textContent = text;
+    const w = span.getBoundingClientRect().width;
+    const spare = (el) => {
+      for (let extra = 0; extra <= 12; extra += 0.25) {
+        el.style.width = w + extra + 'px';
+        if (el.scrollHeight < LINE * 1.5) return extra;
+      }
+      return NaN;
+    };
+    const area = add('textarea');
+    area.readOnly = true;
+    area.tabIndex = -1;
+    area.value = text;
+    const div = add('div');
+    div.textContent = text;
+    const found = Math.round(spare(area) - spare(div)) / 2;
+    if (w > 0 && found >= 0 && found <= 4) px = found;
+  } catch (e) {}
+  for (const el of made) el.remove();
+  root.style.setProperty('--inset', px + 'px');
+  return px;
+}
 function measure() {
   const w = parseFloat(getComputedStyle($('paper'), '::before').width) || 130;
   if (w !== resWidth) { resWidth = w; return true; }
@@ -1352,7 +1536,8 @@ for (const dlg of document.querySelectorAll('dialog')) {
 }
 document.querySelector('header').addEventListener('mousedown', (e) => e.preventDefault());
 $('btn-notes').onclick = $('title').onclick = () => { asking = null; rememberView(); renderNotes(); openSheet($('dlg-notes')); };
-$('btn-more').onclick = () => { paintSettings(); checkOffline(); openSheet($('dlg-more')); };
+$('btn-clear').onclick = () => { closeSheet($('dlg-more')); clearNote(editPoint()); };
+$('btn-more').onclick = () => { paintSettings(); $('btn-clear').disabled = !note.text; checkOffline(); openSheet($('dlg-more')); };
 $('btn-undo').onclick = undo;
 $('btn-redo').onclick = redo;
 $('btn-new').onclick = () => { newNote(); closeSheet($('dlg-notes')); };
@@ -1591,7 +1776,8 @@ if (navigator.serviceWorker) {
 }
 window.addEventListener('online', setUpOffline);
 $('offline-retry').onclick = setUpOffline;
-$('about').textContent = 'Sumpad ' + APP_VERSION + ' - engine ' + E.version + ' - ' + (standalone ? 'Home Screen app' : 'Browser tab');
+$('about').textContent = 'Sumpad ' + APP_VERSION + ' - engine ' + E.version + ' - ' + (standalone ? 'Home Screen app' : 'Browser tab') +
+  ' - inset ' + measureInset();
 
 /* ---------- Lifecycle ---------- */
 function flushAndSave() { flushEdit(); save(); }
